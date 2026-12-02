@@ -584,3 +584,7 @@ button,.rs-bit,.raid-btn,.disk{touch-action:manipulation;-webkit-tap-highlight-c
   #startScreen{padding-top:16px}
   .overlay{align-items:start}
 }
+
+/* anti-kedip hover: tombol bergeser 1px saat hover, jadi area hover diperluas agar kursor di tepi tidak lepas-masuk terus */
+.btn{position:relative}
+.btn::after{content:"";position:absolute;inset:-4px;border-radius:14px}
