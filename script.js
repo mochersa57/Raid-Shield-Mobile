@@ -208,6 +208,7 @@ function selectRaid(r) {
 function storeData() {
   const str = $('#dataInput').value.toUpperCase().replace(/\s+/g, '');
   if (!str || st.raid === null || st.phase !== 'idle') return;
+  const S = st;   // keluar ke menu saat memproses = state diganti; callback lama harus berhenti
   st.data = str;
   st.phase = 'processing';
   st.layout = buildLayout(st.raid, str);
@@ -220,6 +221,7 @@ function storeData() {
   const T = 700 + str.length * 110;
   if (st.raid === 5) setTimeout(() => log('Menghitung parity XOR tiap stripe...'), T - 350);
   setTimeout(() => {
+    if (st !== S || st.phase !== 'processing') return;
     st.disks.forEach((d, i) => { d.cells = st.layout[i].slice(); });
     $('#busLines').classList.remove('active');
     $$('.bus-branch').forEach((b) => b.classList.remove('lit'));
@@ -500,6 +502,7 @@ function resetGame() {
   $('#dataInput').value = '';
   ['#ovOver', '#ovWin'].forEach((s) => ($(s).hidden = true));
   $('#confetti').innerHTML = '';
+  $('#busLines').classList.remove('active'); $$('.bus-branch').forEach((b) => b.classList.remove('lit'));
   log('raid-shield:~$ menunggu perintah...', 'ok', true);
   updateBest();
   render();
@@ -635,6 +638,10 @@ function init() {
 }
 
 const RS = { round: 0, total: 8, score: 0, streak: 0, lives: 3, solved: 0, left: 0, tl: TL, timer: null, q: null, bits: [], hint: false, locked: false };
+// Semua jeda antar ronde dicatat supaya bisa dibatalkan saat pemain keluar ke menu
+RS.tos = [];
+const rsLater = (fn, ms) => { RS.tos.push(setTimeout(fn, ms)); };
+function rsStop() { clearInterval(RS.timer); RS.tos.forEach(clearTimeout); RS.tos = []; RS.locked = true; }
 const bin8 = (n) => n.toString(2).padStart(8, '0');
 const hex2 = (n) => '0x' + n.toString(16).toUpperCase().padStart(2, '0');
 
@@ -651,7 +658,7 @@ function countdown(done) {
   }, i * 1000)));
 }
 function rsStart() {
-  clearInterval(RS.timer);
+  rsStop();
   Object.assign(RS, { round: 0, score: 0, streak: 0, lives: 3, solved: 0, locked: true });
   RS.total = T.active ? 5 : 8;
   RS.speed = T.active ? T.speed : GSPEED;   // kecepatan dikunci saat game dimulai
@@ -713,7 +720,7 @@ function rsCheck() {
   const pts = Math.round((100 + RS.left * 5) * (1 + RS.streak * 0.25) * (RS.hint ? 0.5 : 1));
   RS.score += pts; RS.streak++; RS.solved++; sfx.ok(); rsStats(); floatText('+' + pts, $('#rsScore'));
   $('#rsMsg').textContent = `Benar! +${pts} poin`;
-  setTimeout(rsNext, 1400);
+  rsLater(rsNext, 1400);
 }
 function rsWrong(msg) {
   RS.lives--; RS.streak = 0; sfx.fail(); alarm(); rsStats();
@@ -721,13 +728,13 @@ function rsWrong(msg) {
   if (RS.left <= 0) {   // waktu habis: ronde ini gagal (0 poin), lanjut ke ronde berikutnya
     RS.locked = true; clearInterval(RS.timer);
     $('#rsMsg').textContent = `Waktu habis! Jawabannya ${bin8(RS.q.ans)}`;
-    return setTimeout(rsNext, 1800);
+    return rsLater(rsNext, 1800);
   }
   if (RS.lives <= 0) {   // nyawa ronde habis
     RS.locked = true; clearInterval(RS.timer);
     $('#rsMsg').textContent = `Nyawa habis! Jawabannya ${bin8(RS.q.ans)}`;
     // solo: game langsung berakhir (DATA HILANG); turnamen: ronde ini 0 poin, lanjut ke ronde berikutnya
-    return setTimeout(T.active ? rsNext : () => rsEnd(false), T.active ? 1800 : 1200);
+    return rsLater(T.active ? rsNext : () => rsEnd(false), T.active ? 1800 : 1200);
   }
   $('#rsMsg').textContent = msg;
 }
@@ -745,7 +752,10 @@ function rsEnd(done) {
 }
 function rsInit() {
   $('#btnRescue').onclick = () => openSpeed('prog', 'XOR RESCUE', rsStart);
-  $('#rsBack').onclick = () => { T.active = false; clearInterval(RS.timer); cdCancel(); showScreen('startScreen'); };
+  $('#rsBack').onclick = () => {
+    T.active = false; rsStop(); cdCancel(); clearTimeout(T.sp); $('#turnSplash').hidden = true;
+    $('#ovRescue').hidden = true; showScreen('startScreen');
+  };
   $('#rsCheck').onclick = rsCheck;
   $('#rsHint').onclick = () => { if (!RS.locked && !RS.hint) { RS.hint = true; rsRender(); } };
   $('#rsAgain').onclick = rsStart;
@@ -800,7 +810,11 @@ function genPuzzle() {
   const dead = Math.floor(Math.random() * 4);
   return { disks, dead, ans: disks[dead].v };
 }
+D.tos = [];
+const duLater = (fn, ms) => { D.tos.push(setTimeout(fn, ms)); };
+function duStop() { clearInterval(D.timer); D.tos.forEach(clearTimeout); D.tos = []; clearTimeout(D.cd); D.locked = true; $('#duCount').hidden = true; }
 function duStart() {
+  duStop();
   Object.assign(D, { round: 0, wins: [0, 0], tl: SPEEDS[GSPEED].duel });   // waktu tetap tiap ronde: santai 30 / normal 29 / cepat 28
   $('#ovDuel').hidden = true; showScreen('duelScreen'); duNext();
 }
@@ -832,7 +846,7 @@ function duTick() {
   if (redraw) duRender();
   if (D.left <= 0) {
     D.locked = true; clearInterval(D.timer); sfx.fail();
-    $('#duMsg').textContent = `Waktu habis! Jawabannya ${bin8(D.q.ans)}`; setTimeout(duNext, 1900);
+    $('#duMsg').textContent = `Waktu habis! Jawabannya ${bin8(D.q.ans)}`; duLater(duNext, 1900);
   }
 }
 function duRender() {
@@ -856,7 +870,7 @@ function duSubmit(p) {
   if (parseInt(D.bits[p].join(''), 2) === D.q.ans) {
     D.locked = true; clearInterval(D.timer); D.wins[p]++; sfx.ok();
     $('#duMsg').textContent = `PLAYER ${p + 1} MENANG RONDE ${D.round}!`; duRender();
-    burst($$('.du-p')[p], '\u25A0', 12); setTimeout(duNext, 1700);
+    burst($$('.du-p')[p], '\u25A0', 12); duLater(duNext, 1700);
   } else {
     D.stun[p] = 2000; sfx.fail(); duRender();
     floatText('SALAH! STUN 2 dtk', $$('.du-p')[p], '#e04b3a');
@@ -873,7 +887,7 @@ function duEnd() {
 }
 function duInit() {
   $('#btnDuel').onclick = () => openSpeed('flat', 'XOR DUEL', duStart); $('#duAgain').onclick = duStart;
-  $('#duBack').onclick = () => { clearInterval(D.timer); clearTimeout(D.cd); D.locked = true; $('#duCount').hidden = true; showScreen('startScreen'); };
+  $('#duBack').onclick = () => { duStop(); $('#ovDuel').hidden = true; showScreen('startScreen'); };
   $('#duMenu').onclick = () => { $('#ovDuel').hidden = true; showScreen('startScreen'); };
   $('#duPlayers').addEventListener('click', (e) => {
     const b = e.target.closest('.rs-bit'), s = e.target.closest('[data-submit]');
@@ -907,7 +921,8 @@ function tourNext(score) {
   const sp = $('#turnSplash');
   sp.innerHTML = `<div class="splash-name">GILIRAN<span>${esc(T.players[T.idx].name)}</span><small>${T.idx + 1} dari ${T.players.length} pemain</small></div>`;
   sp.hidden = false; sp.style.animation = 'none'; void sp.offsetWidth; sp.style.animation = ''; sfx.ok();
-  setTimeout(() => { sp.hidden = true; if (T.active) rsStart(); }, 1900);
+  clearTimeout(T.sp);
+  T.sp = setTimeout(() => { sp.hidden = true; if (T.active) rsStart(); }, 1900);
 }
 // peringkat kompetisi: skor sama = peringkat sama (SERI), peringkat berikutnya melompat (1, 2, 2, 4)
 function rankPlayers(players) {
