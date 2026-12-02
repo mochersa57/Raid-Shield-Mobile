@@ -405,6 +405,7 @@ function beep(f, d = .12, type = 'square', v = .05, when = 0) {
   if (!soundOn) return;
   try {
     audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+    if (audioCtx.state === 'suspended') audioCtx.resume();   // browser HP menahan suara sampai ada sentuhan pemain
     const o = audioCtx.createOscillator(), g = audioCtx.createGain(), t = audioCtx.currentTime + when;
     o.type = type; o.frequency.value = f; g.gain.setValueAtTime(v, t); g.gain.exponentialRampToValueAtTime(.001, t + d);
     o.connect(g); g.connect(audioCtx.destination); o.start(t); o.stop(t + d);
@@ -633,6 +634,9 @@ function init() {
   $('#localCancel').onclick = () => ($('#ovLocal').hidden = true);
   ['#btnDuel', '#btnTour'].forEach((id) => $(id).addEventListener('click', () => ($('#ovLocal').hidden = true)));
   $('#ovLocal').addEventListener('click', (e) => { if (e.target === $('#ovLocal')) $('#ovLocal').hidden = true; });
+  // buka kunci suara pada sentuhan/klik pertama (wajib di iOS/Android, kalau tidak hitung mundur online tanpa suara)
+  const unlockAudio = () => { try { audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)(); if (audioCtx.state === 'suspended') audioCtx.resume(); } catch (e) {} };
+  ['pointerdown', 'keydown', 'touchstart'].forEach((ev) => document.addEventListener(ev, unlockAudio, { passive: true }));
   lastTick = performance.now();
   loopId = requestAnimationFrame(loop);
 }
@@ -904,11 +908,11 @@ function duInit() {
 const T = { active: false, speed: 'normal', players: [], idx: 0, puzzles: [], names: [] };
 function tourOpen() {
   $('#tourNames').innerHTML = Array.from({ length: 6 }, (_, i) => `<input class="tour-in" maxlength="12" placeholder="Pemain ${i + 1}" autocomplete="off">`).join('');
-  $$('.tour-in').forEach((x, i) => (x.value = T.names[i] || ''));
-  $('#ovTour').hidden = false; $$('.tour-in')[0].focus();
+  $$('#tourNames .tour-in').forEach((x, i) => (x.value = T.names[i] || ''));
+  $('#ovTour').hidden = false; $$('#tourNames .tour-in')[0].focus();
 }
 function tourStart() {
-  T.names = $$('.tour-in').map((x) => x.value.trim());
+  T.names = $$('#tourNames .tour-in').map((x) => x.value.trim());
   const list = T.names.filter(Boolean);
   if (list.length < 2) return floatText('Minimal 2 pemain!', $('#tourGo'), '#e04b3a');
   Object.assign(T, { active: true, speed: GSPEED, players: list.map((name) => ({ name, score: 0 })), idx: -1, puzzles: Array.from({ length: 5 }, genPuzzle) });
@@ -961,7 +965,11 @@ const genCode = () => Array.from({ length: 4 }, () => CODECH[Math.floor(Math.ran
 const pname = (id) => ((OG && OG.players.find((p) => p.id === id)) || {}).name || (OG && OG.names && OG.names[id]) || '?';
 
 function olStatus(t, bad) { const s = $('#olStatus'); s.textContent = t; s.classList.toggle('bad', !!bad); }
+// membatalkan pembuatan/penyambungan room yang masih berjalan (tombol BATAL), supaya tidak masuk room sendiri nanti
+let olAbort = null;
+function olCancel() { if (olAbort) olAbort(); olAbort = null; $('#ovOnline').hidden = true; }
 function olOpen() {
+  if (olAbort) { olAbort(); olAbort = null; }
   OLJ = false; olBusy(false);
   $('#olName').value = load('olname') || ''; olStatus('');
   $('#ovOnline').hidden = false; ($('#olCode').value ? $('#olName') : $('#olName')).focus();
@@ -993,9 +1001,11 @@ function olCreate() {
   if ($('#olCreate').disabled || NET.peer) return;
   const name = olName(); if (!name || !olReady()) return;
   olBusy(true); olStatus('Membuat room...');
-  const code = genCode(), peer = new Peer('raidshield-' + code, PEER_OPTS);
+  const code = genCode(), peer = new Peer('raidshield-' + code, PEER_OPTS); let cancelled = false;
+  olAbort = () => { cancelled = true; try { peer.destroy(); } catch (x) {} olBusy(false); olStatus(''); };
   peer.on('open', () => {
-    olBusy(false); HOST.toks = {};
+    if (cancelled) return;
+    olAbort = null; olBusy(false); HOST.toks = {};
     Object.assign(NET, { peer, host: true, code, id: 'host', name, conns: {} });
     OG = { phase: 'lobby', mode: 'duel', speed: GSPEED, host: 'host', players: [{ id: 'host', name }], names: { host: name } };
     $('#ovOnline').hidden = true; olEnter();
@@ -1004,9 +1014,12 @@ function olCreate() {
     c.on('data', (m) => hostMsg(c, m));
     c.on('close', () => hostDrop(c.peer)); c.on('error', () => hostDrop(c.peer));
   });
+  // koneksi ke server sinyal putus (sinyal HP naik-turun): sambung ulang supaya kode room tetap bisa dipakai teman
+  peer.on('disconnected', () => { if (!cancelled && !peer.destroyed) { try { peer.reconnect(); } catch (x) {} } });
   peer.on('error', (e) => {
-    if (e.type === 'unavailable-id') { try { peer.destroy(); } catch (x) {} olBusy(false); olCreate(); }
-    else if (!NET.peer) { olBusy(false); olStatus('Gagal membuat room: ' + e.type, 1); }
+    if (cancelled) return;
+    if (e.type === 'unavailable-id') { try { peer.destroy(); } catch (x) {} olAbort = null; olBusy(false); olCreate(); }
+    else if (!NET.peer) { olAbort = null; olBusy(false); olStatus('Gagal membuat room: ' + e.type, 1); }
   });
 }
 function olJoin() {
@@ -1016,16 +1029,19 @@ function olJoin() {
   if (code.length !== 4) return olStatus('Kode room terdiri dari 4 huruf.', 1);
   OLJ = true; olBusy(true);
   olStatus('Menyambung ke room ' + code + '...');
-  const peer = new Peer(undefined, PEER_OPTS); let done = false;
-  const fail = (t) => { OLJ = false; olBusy(false); if (!done) { olStatus(t, 1); try { peer.destroy(); } catch (e) {} } };
+  const peer = new Peer(undefined, PEER_OPTS); let done = false, cancelled = false;
+  const fail = (t) => { if (cancelled) return; OLJ = false; olBusy(false); olAbort = null; if (!done) { olStatus(t, 1); try { peer.destroy(); } catch (e) {} } };
   // lewat jaringan berbeda, negosiasi via TURN bisa lebih lama, jadi timeout diperpanjang
   const to = setTimeout(() => fail('Gagal tersambung ke room ' + code + '. Pastikan kode benar dan host masih membuka room, lalu coba lagi.'), 25000);
+  olAbort = () => { cancelled = true; clearTimeout(to); OLJ = false; olBusy(false); olStatus(''); try { peer.destroy(); } catch (e) {} };
   peer.on('open', () => {
+    if (cancelled) return;
     const c = peer.connect('raidshield-' + code, { reliable: true });
-    c.on('open', () => c.send({ t: 'hello', name, tok: TOK }));
+    c.on('open', () => { if (!cancelled) c.send({ t: 'hello', name, tok: TOK }); });
     c.on('data', (m) => {
+      if (cancelled) return;
       if (m.t === 'welcome') {
-        clearTimeout(to); done = true; OLJ = false; olBusy(false);
+        clearTimeout(to); done = true; OLJ = false; olAbort = null; olBusy(false);
         Object.assign(NET, { peer, host: false, code, id: m.id, name, hc: c }); $('#ovOnline').hidden = true; olEnter();
       } else if (m.t === 'deny') { clearTimeout(to); fail(m.why); }
       else clientMsg(m);
@@ -1033,7 +1049,7 @@ function olJoin() {
     c.on('close', () => { if (done && NET.hc === c) olLeave('Koneksi ke host terputus.'); });
     c.on('error', () => { if (!done) { clearTimeout(to); fail('Koneksi ke room gagal. Coba lagi.'); } });
   });
-  peer.on('error', (e) => { clearTimeout(to); fail(e.type === 'peer-unavailable' ? 'Room ' + code + ' tidak ditemukan.' : 'Gagal: ' + e.type); });
+  peer.on('error', (e) => { if (cancelled) return; clearTimeout(to); fail(e.type === 'peer-unavailable' ? 'Room ' + code + ' tidak ditemukan.' : 'Gagal: ' + e.type); });
 }
 function olEnter() {
   $('#chatLog').innerHTML = ''; lastEvt = 0; lastPhase = '';
@@ -1275,7 +1291,7 @@ function olRender() {
   lastPhase = OG.phase;
 }
 function olInit() {
-  $('#btnOnline').onclick = olOpen; $('#olCancel').onclick = () => ($('#ovOnline').hidden = true);
+  $('#btnOnline').onclick = olOpen; $('#olCancel').onclick = olCancel;
   $('#olCreate').onclick = olCreate; $('#olJoin').onclick = olJoin; $('#rmLeave').onclick = () => {
     if (NET.host && !confirm('Kamu host. Jika keluar, room ditutup untuk semua pemain. Lanjut keluar?')) return;
     olLeave();
